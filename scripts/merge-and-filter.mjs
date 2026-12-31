@@ -57,7 +57,9 @@ function shouldFilter(entry, config) {
   if (config.blacklistKeys?.includes(entry.key)) return 'key-blacklist';
   if (config.blacklistCategories?.includes(entry.category)) return 'category-blacklist';
   if (config.blacklistTypes?.includes(entry.type)) return 'type-blacklist';
-  const text = `${entry.name || ''} ${entry.description || ''}`.toLowerCase();
+
+  // 同时检查 key + name + description
+  const text = `${entry.key || ''} ${entry.name || ''} ${entry.description || ''}`.toLowerCase();
   for (const kw of (config.keywords || [])) {
     if (text.includes(String(kw).toLowerCase())) return `keyword:${kw}`;
   }
