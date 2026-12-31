@@ -1,0 +1,36 @@
+name: Sync & Merge Sources
+
+on:
+#  schedule:
+#    - cron: '0 */6 * * *'   # 每 6 小时跑一次
+  workflow_dispatch:        # 支持手动触发
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Run merge & filter
+        run: node scripts/merge-and-filter.mjs
+
+      - name: Commit & Push
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add index.json logs/ || true
+          if git diff --staged --quiet; then
+            echo "No changes"
+          else
+            git commit -m "chore: sync and merge sources $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            git push
+          fi
