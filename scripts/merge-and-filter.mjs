@@ -1,31 +1,44 @@
 #!/usr/bin/env node
 import { writeFileSync, mkdirSync, readFileSync, existsSync } from 'fs';
-import { createHash } from 'crypto';
 
 const SOURCES = [
   {
     name: 'sucipnoto5-bit',
     url: 'https://raw.githubusercontent.com/sucipnoto5-bit/hentaipark-thirdparty/sources/index.json',
-    baseRaw: null, // 已有完整 url
+    // 用 GitHub API 拿真实最后提交时间
+    apiUrl: 'https://api.github.com/repos/sucipnoto5-bit/hentaipark-thirdparty/commits?sha=sources&per_page=1',
+    baseRaw: null,
   },
   {
     name: 'DXlaboratory',
     url: 'https://raw.githubusercontent.com/DXlaboratory/HentaiPark-Sources-CN/refs/heads/main/index.json',
+    apiUrl: 'https://api.github.com/repos/DXlaboratory/HentaiPark-Sources-CN/commits?per_page=1',
     baseRaw: 'https://raw.githubusercontent.com/DXlaboratory/HentaiPark-Sources-CN/main/',
   },
 ];
 
 async function fetchJson(url) {
-  const res = await fetch(url, { headers: { 'User-Agent': 'HentaiPark-Merge-Bot' } });
+  const res = await fetch(url, {
+    headers: { 'User-Agent': 'HentaiPark-Merge-Bot' },
+  });
   if (!res.ok) throw new Error(`Fetch failed ${url}: ${res.status}`);
-  const lastModified = res.headers.get('last-modified');
-  const data = await res.json();
-  return { data, lastModified: lastModified ? new Date(lastModified).getTime() : 0 };
+  return res.json();
+}
+
+async function getLastCommitTime(apiUrl) {
+  try {
+    const data = await fetchJson(apiUrl);
+    if (Array.isArray(data) && data[0]?.commit?.author?.date) {
+      return new Date(data[0].commit.author.date).getTime();
+    }
+  } catch (e) {
+    console.warn('Failed to get commit time from', apiUrl, e.message);
+  }
+  return 0;
 }
 
 function normalizeEntry(entry, source) {
   const out = { ...entry };
-  // 统一成 url（完整地址），方便用户直接使用
   if (out.file && !out.url && source.baseRaw) {
     out.url = source.baseRaw + out.file;
     delete out.file;
@@ -45,34 +58,41 @@ function shouldFilter(entry, config) {
   if (config.blacklistCategories?.includes(entry.category)) return 'category-blacklist';
   if (config.blacklistTypes?.includes(entry.type)) return 'type-blacklist';
   const text = `${entry.name || ''} ${entry.description || ''}`.toLowerCase();
-  for (const kw of config.keywords || []) {
-    if (text.includes(kw.toLowerCase())) return `keyword:${kw}`;
+  for (const kw of (config.keywords || [])) {
+    if (text.includes(String(kw).toLowerCase())) return `keyword:${kw}`;
   }
   return null;
 }
 
 async function main() {
   console.log('Fetching sources...');
-  const results = await Promise.all(SOURCES.map(async (s) => {
-    const { data, lastModified } = await fetchJson(s.url);
-    return { ...s, data, lastModified };
-  }));
 
-  // 按更新时间排序，新的在前
+  const results = [];
+  for (const s of SOURCES) {
+    const [data, lastModified] = await Promise.all([
+      fetchJson(s.url),
+      getLastCommitTime(s.apiUrl),
+    ]);
+    results.push({ ...s, data, lastModified });
+  }
+
+  // 按更新时间从新到旧排序
   results.sort((a, b) => b.lastModified - a.lastModified);
-  console.log('Order (newer first):', results.map(r => `${r.name} (${new Date(r.lastModified).toISOString()})`));
+  console.log('Order (newer first):');
+  for (const r of results) {
+    console.log(`  - ${r.name}: ${new Date(r.lastModified).toISOString()} (${r.data.sources?.length || 0} sources)`);
+  }
 
-  const map = new Map(); // key -> entry
-  const sourceOf = new Map(); // key -> source name
+  const map = new Map();
+  const sourceOf = new Map();
 
   for (const src of results) {
-    for (const raw of src.data.sources || []) {
+    for (const raw of (src.data.sources || [])) {
+      if (!raw?.key) continue;
+      if (map.has(raw.key)) continue; // 已有更新版本，跳过
       const entry = normalizeEntry(raw, src);
-      if (!map.has(entry.key)) {
-        map.set(entry.key, entry);
-        sourceOf.set(entry.key, src.name);
-      }
-      // 已经存在的 key 跳过（因为我们按时间从新到旧处理）
+      map.set(entry.key, entry);
+      sourceOf.set(entry.key, src.name);
     }
   }
 
@@ -95,7 +115,6 @@ async function main() {
     }
   }
 
-  // 按 key 排序，保持稳定
   kept.sort((a, b) => a.key.localeCompare(b.key));
 
   const final = {
@@ -117,7 +136,6 @@ async function main() {
   writeFileSync('index.json', JSON.stringify(final, null, 2) + '\n');
   console.log(`Written index.json: ${kept.length} sources`);
 
-  // 写删除记录
   if (deleted.length > 0) {
     mkdirSync('logs', { recursive: true });
     const ts = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
